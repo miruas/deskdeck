@@ -1,0 +1,93 @@
+{
+  "application": {
+    "version": "0.1.0",
+    "start_minimized": false,
+    "minimize_to_tray": true,
+    "auto_connect_on_startup": true,
+    "confirm_dangerous_actions": true,
+    "theme": "dark",
+    "accent_color": "#5B8CFF"
+  },
+  "serial": {
+    "port": null,
+    "baud_rate": 115200,
+    "auto_reconnect": true,
+    "reconnect_interval_seconds": 2
+  },
+  "input": {},
+  "active_profile": "default",
+  "profiles": {
+    "default": {
+      "name": "Default",
+      "buttons": {
+        "1": {
+          "name": "Notepad",
+          "action": {
+            "type": "launch",
+            "path": "notepad.exe",
+            "args": []
+          }
+        },
+        "2": {
+          "name": "Task Manager",
+          "action": {
+            "type": "hotkey",
+            "keys": [
+              "ctrl",
+              "shift",
+              "esc"
+            ]
+          }
+        },
+        "3": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        },
+        "4": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        },
+        "5": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        },
+        "6": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        },
+        "7": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        },
+        "8": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        },
+        "9": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        },
+        "10": {
+          "name": "Unassigned",
+          "action": {
+            "type": "none"
+          }
+        }
+      }
+    }
+  }
+}

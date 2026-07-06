@@ -1,0 +1,11 @@
+# Firmware Test Directory
+
+This PlatformIO directory is reserved for embedded firmware tests.
+
+The current Arduino firmware is validated manually with the serial monitor and by the desktop app integration tests. Desktop-side tests live in:
+
+```text
+desktop-agent/tests/
+```
+
+Future firmware-level tests can be added here if the firmware grows beyond the current 10-button serial event reporter.

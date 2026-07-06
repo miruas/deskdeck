@@ -1,0 +1,13 @@
+.pio/
+.idea/
+.vscode/
+desktop-agent/.venv/
+desktop-agent/.pytest_cache/
+desktop-agent/artifacts/
+desktop-agent/config.json
+__pycache__/
+*.py[cod]
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

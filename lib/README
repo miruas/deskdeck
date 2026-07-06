@@ -1,0 +1,7 @@
+# Library Directory
+
+This PlatformIO directory is reserved for private firmware libraries.
+
+DeskDeck currently uses only the standard Arduino framework and does not require project-specific libraries.
+
+If reusable firmware modules are added later, place each library in its own subdirectory under `lib/`.

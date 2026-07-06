@@ -1,0 +1,7 @@
+# Include Directory
+
+This PlatformIO directory is reserved for project header files.
+
+The current DeskDeck firmware is small enough to live in `src/main.cpp`, so this directory is intentionally empty except for this note.
+
+If the firmware grows, shared declarations can be moved here as `.h` files.
