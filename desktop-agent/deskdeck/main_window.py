@@ -32,7 +32,14 @@ from deskdeck.constants import (
     DEFAULT_PROFILE_ID,
     DEVICE_NAME,
 )
+from deskdeck.display_formatter import build_display_frame
+from deskdeck.display_protocol import (
+    display_backlight_payload,
+    display_notification_payload,
+    display_frame_payload,
+)
 from deskdeck.logger import LogStore
+from deskdeck.menu_controller import MenuController
 from deskdeck.models import ActionExecutionResult, ButtonOutcome, SerialPortInfo, summarize_action
 from deskdeck.pages.connection_page import ConnectionPage
 from deskdeck.pages.device_page import DevicePage
@@ -40,8 +47,10 @@ from deskdeck.pages.keymap_page import KeymapPage
 from deskdeck.pages.logs_page import LogsPage
 from deskdeck.pages.profiles_page import ProfilesPage
 from deskdeck.pages.settings_page import SettingsPage
+from deskdeck.pages.telemetry_page import TelemetryPage
 from deskdeck.profile_manager import ProfileManager
 from deskdeck.serial_controller import SerialController
+from deskdeck.telemetry import TelemetryCollector
 from deskdeck.theme import Theme
 from deskdeck.widgets.sidebar import Sidebar
 from deskdeck.widgets.toast_widget import ToastWidget
@@ -59,6 +68,11 @@ class MainWindow(QMainWindow):
         self.button_controller = ButtonController(self.profile_manager.get_button_config)
         self.action_executor = ActionExecutor(logger=self._log)
         self.serial_controller = SerialController()
+        self.telemetry_collector = TelemetryCollector(self)
+        self.menu_controller = MenuController(parent=self)
+        self._latest_telemetry: dict[str, Any] = {}
+        self._last_display_frame: dict[str, Any] | None = None
+        self._last_action_context: tuple[int, str] | None = None
         self._last_event = "None"
         self._connected = False
         self._current_port: str | None = None
@@ -75,6 +89,8 @@ class MainWindow(QMainWindow):
         self._connect_signals()
         self._setup_tray()
         self._refresh_all()
+        self._configure_menu()
+        self._configure_telemetry()
 
         if self.config_manager.last_error:
             self._log("ERROR", self.config_manager.last_error)
@@ -94,6 +110,7 @@ class MainWindow(QMainWindow):
             self.hide_to_tray()
             event.ignore()
             return
+        self.telemetry_collector.shutdown()
         self.serial_controller.shutdown()
         event.accept()
 
@@ -152,6 +169,7 @@ class MainWindow(QMainWindow):
         self.keymap_page = KeymapPage()
         self.profiles_page = ProfilesPage()
         self.connection_page = ConnectionPage()
+        self.telemetry_page = TelemetryPage()
         self.logs_page = LogsPage(self.log_store)
         self.settings_page = SettingsPage(self.config_manager.path)
 
@@ -160,6 +178,7 @@ class MainWindow(QMainWindow):
             "keymap": self.keymap_page,
             "profiles": self.profiles_page,
             "connection": self.connection_page,
+            "telemetry": self.telemetry_page,
             "logs": self.logs_page,
             "settings": self.settings_page,
         }
@@ -207,10 +226,24 @@ class MainWindow(QMainWindow):
 
         self.serial_controller.log.connect(self._log)
         self.serial_controller.button_event.connect(self._serial_button_event)
+        self.serial_controller.control_event.connect(self._serial_control_event)
+        self.serial_controller.menu_event.connect(self._serial_menu_event)
         self.serial_controller.connection_changed.connect(self._connection_changed)
         self.serial_controller.ready_changed.connect(lambda _ready: self._refresh_status())
         self.serial_controller.stats_changed.connect(self._serial_stats_changed)
         self.serial_controller.ports_refreshed.connect(self._ports_refreshed)
+        self.telemetry_collector.telemetry_ready.connect(self._send_telemetry)
+        self.telemetry_collector.error.connect(lambda message: self._log("ERROR", message))
+        self.telemetry_collector.running_changed.connect(self.telemetry_page.set_telemetry_running)
+        self.menu_controller.state_changed.connect(lambda _state: self._menu_state_changed())
+        self.menu_controller.backlight_changed.connect(self._send_backlight)
+        self.menu_controller.force_frame_requested.connect(self._send_display_frame)
+        self.telemetry_page.manual_page_requested.connect(self.menu_controller.set_active_page)
+        self.telemetry_page.lcd_test_requested.connect(self._send_lcd_test)
+        self.telemetry_page.backlight_toggle_requested.connect(self.menu_controller.toggle_backlight)
+        self.telemetry_page.telemetry_toggle_requested.connect(self._set_telemetry_enabled)
+        self.telemetry_page.force_refresh_requested.connect(self.telemetry_collector.force_refresh)
+        self.telemetry_page.refresh_interval_changed.connect(self._telemetry_interval_changed)
 
         self.action_finished.connect(self._action_finished)
 
@@ -293,10 +326,24 @@ class MainWindow(QMainWindow):
         self.connection_page.set_serial_config(self.config.get("serial", {}))
         self.connection_page.set_auto_connect_startup(self.config.get("application", {}).get("auto_connect_on_startup", False))
         self.connection_page.set_stats(self.serial_controller.stats())
+        self.telemetry_page.set_refresh_interval(int(self.config.get("telemetry", {}).get("refresh_interval_ms", 1000)))
         self.settings_page.load_config(self.config)
         self._refresh_header()
         self._refresh_status()
         self._rebuild_tray_menu()
+
+    def _configure_menu(self) -> None:
+        telemetry = self.config.get("telemetry", {})
+        self.menu_controller.configure(telemetry)
+        self.telemetry_page.set_state(self.menu_controller.snapshot())
+
+    def _configure_telemetry(self) -> None:
+        telemetry = self.config.get("telemetry", {})
+        self.telemetry_collector.configure(
+            bool(telemetry.get("enabled", True)),
+            int(telemetry.get("refresh_interval_ms", 1000)),
+            str(telemetry.get("disk_path", "C:\\")),
+        )
 
     def _refresh_header(self) -> None:
         profile_name = self.profile_manager.active_profile_name()
@@ -387,6 +434,8 @@ class MainWindow(QMainWindow):
                 self._log("WARNING", f"Action cancelled: {name}")
                 return
 
+        self._last_action_context = (outcome.button_id or 1, str(name))
+        self._send_action_notification(outcome.button_id or 1, str(name), "STARTED")
         self.action_executor.execute_async(
             action,
             action_name=str(name),
@@ -397,6 +446,9 @@ class MainWindow(QMainWindow):
     def _action_finished(self, result: ActionExecutionResult) -> None:
         level = "INFO" if result.success else "ERROR"
         self._log(level, result.message)
+        if self._last_action_context is not None:
+            button_id, name = self._last_action_context
+            self._send_action_notification(button_id, name, "SUCCESS" if result.success else "FAILED")
         self.toast.show_message("Action started" if result.success else "Action failed")
 
     def _create_profile(self, name: str) -> None:
@@ -507,9 +559,57 @@ class MainWindow(QMainWindow):
         self._current_port = port if connected else None
         self._refresh_status()
         self.toast.show_message(f"Connected to {port}" if connected else "Connection lost")
+        if connected:
+            self._send_display_frame()
+
+    def _send_telemetry(self, payload: dict[str, Any]) -> None:
+        self._latest_telemetry = payload
+        self.telemetry_page.set_telemetry(payload)
+        self._send_display_frame()
+
+    def _send_display_frame(self) -> None:
+        payload = build_display_frame(self._latest_telemetry, self.menu_controller.snapshot())
+        self._last_display_frame = payload
+        self.telemetry_page.set_preview(payload)
+        self.serial_controller.send_json(payload)
+
+    def _send_backlight(self, enabled: bool) -> None:
+        self.serial_controller.send_json(display_backlight_payload("both", enabled))
+
+    def _send_lcd_test(self) -> None:
+        self.serial_controller.send_json(display_frame_payload("LCD TEST TOP", "1234567890ABCDEF", "LCD TEST BOTTOM", "FEDCBA0987654321"))
+
+    def _send_action_notification(self, button_id: int, action_name: str, status: str) -> None:
+        timeout = int(self.config.get("telemetry", {}).get("notification_timeout_ms", 2500))
+        self.serial_controller.send_json(
+            display_notification_payload("bottom", f"KEY {button_id}: {action_name}", status, timeout)
+        )
+
+    def _serial_control_event(self, payload: dict[str, Any]) -> None:
+        result = self.menu_controller.handle_control_event(payload)
+        if result:
+            self._log("INFO", f"Control event: {result}")
+
+    def _serial_menu_event(self, payload: dict[str, Any]) -> None:
+        if self.menu_controller.handle_pot_event(payload):
+            self._log("INFO", f"Pot page event: page {payload.get('page')}")
+
+    def _menu_state_changed(self) -> None:
+        self.telemetry_page.set_state(self.menu_controller.snapshot())
+
+    def _set_telemetry_enabled(self, enabled: bool) -> None:
+        self.config["telemetry"]["enabled"] = bool(enabled)
+        self._save_config()
+        self._configure_telemetry()
+
+    def _telemetry_interval_changed(self, interval_ms: int) -> None:
+        self.config["telemetry"]["refresh_interval_ms"] = int(interval_ms)
+        self._save_config()
+        self._configure_telemetry()
 
     def _serial_stats_changed(self, stats: dict[str, Any]) -> None:
         self.connection_page.set_stats(stats)
+        self.telemetry_page.set_diagnostics([str(line) for line in stats.get("diagnostics", [])])
         self._refresh_status()
 
     def _connection_settings_changed(self, values: dict[str, Any]) -> None:
@@ -527,8 +627,11 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self, values: dict[str, Any]) -> None:
         self.config["application"].update(values.get("application", {}))
+        self.config["telemetry"].update(values.get("telemetry", {}))
         self.config["input"].update(values.get("input", {}))
         self._save_config()
+        self._configure_menu()
+        self._configure_telemetry()
         self._apply_theme()
         self._refresh_all()
         self.toast.show_message("Config saved")
@@ -545,6 +648,8 @@ class MainWindow(QMainWindow):
         self.config = self.config_manager.reload()
         self.profile_manager.config = self.config
         self.button_controller = ButtonController(self.profile_manager.get_button_config)
+        self._configure_menu()
+        self._configure_telemetry()
         self._apply_theme()
         self._refresh_all()
         self.toast.show_message("Config reloaded")
@@ -553,8 +658,11 @@ class MainWindow(QMainWindow):
     def _reset_application_settings(self) -> None:
         default = ConfigManager.default_config()
         self.config["application"] = copy.deepcopy(default["application"])
+        self.config["telemetry"] = copy.deepcopy(default["telemetry"])
         self.config["input"] = copy.deepcopy(default["input"])
         self._save_config()
+        self._configure_menu()
+        self._configure_telemetry()
         self._apply_theme()
         self._refresh_all()
         self.toast.show_message("Settings reset")
@@ -565,5 +673,6 @@ class MainWindow(QMainWindow):
 
     def _exit_from_tray(self) -> None:
         self._force_exit = True
+        self.telemetry_collector.shutdown()
         self.serial_controller.shutdown()
         QApplication.quit()

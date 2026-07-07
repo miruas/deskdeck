@@ -14,6 +14,9 @@ def test_config_missing_creates_default(tmp_path):
     assert path.exists()
     assert config["application"]["version"] == "0.1.0"
     assert config["serial"]["baud_rate"] == 115200
+    assert config["telemetry"]["enabled"] is True
+    assert config["telemetry"]["refresh_interval_ms"] == 1000
+    assert config["telemetry"]["auto_rotate_interval_seconds"] == 5
     assert list(config["profiles"]["default"]["buttons"].keys()) == [str(i) for i in range(1, 11)]
 
 
@@ -88,3 +91,16 @@ def test_profile_data_is_preserved(tmp_path):
     assert config["active_profile"] == "work"
     assert config["profiles"]["work"]["buttons"]["10"]["name"] == "Deploy"
     assert config["profiles"]["work"]["buttons"]["10"]["action"]["args"] == ["deploy.py"]
+
+
+def test_old_telemetry_interval_seconds_is_migrated(tmp_path):
+    path = tmp_path / "config.json"
+    raw = ConfigManager.default_config()
+    raw["telemetry"] = {"enabled": True, "interval_seconds": 2}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    manager = ConfigManager(path)
+
+    config = manager.load()
+
+    assert config["telemetry"]["refresh_interval_ms"] == 2000
+    assert "interval_seconds" not in config["telemetry"]

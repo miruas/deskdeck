@@ -2,7 +2,7 @@
 
 DeskDeck Desktop Agent is the Windows configuration and runtime app for the DeskDeck Arduino controller.
 
-The Arduino only sends physical button state. The desktop app connects to the serial port, displays the 10-key device, stores profiles, and executes local actions when physical key presses arrive.
+The Arduino sends physical button state. The desktop app connects to the serial port, displays the 10-key device, stores profiles, executes local actions when physical key presses arrive, and sends local Windows telemetry back to the Arduino LCD menu.
 
 ## Requirements
 
@@ -120,6 +120,18 @@ The `Logs` page shows:
 - Invalid JSON warnings
 - Unknown serial messages
 - Action start/failure messages
+
+## Local Telemetry
+
+DeskDeck monitors only the Windows computer running the desktop app in this release. It sends compact telemetry JSON to the Arduino while the serial connection is open:
+
+- CPU usage
+- Memory usage
+- Disk usage for the configured path
+- Windows uptime
+- Host name
+
+Telemetry settings are available on the `Settings` page. Homeserver integration is intentionally not part of this version.
 
 ## Background Startup
 

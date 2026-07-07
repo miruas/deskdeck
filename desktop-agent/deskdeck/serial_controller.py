@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +22,10 @@ class SerialController(QObject):
     ready_changed = Signal(bool)
     log = Signal(str, str)
     button_event = Signal(dict)
+    control_event = Signal(dict)
+    menu_event = Signal(dict)
+    device_ready = Signal(dict)
+    diagnostic_line = Signal(str)
     stats_changed = Signal(dict)
     ports_refreshed = Signal(list)
 
@@ -38,7 +43,11 @@ class SerialController(QObject):
         self._total_messages = 0
         self._invalid_json_count = 0
         self._unknown_message_count = 0
+        self._outbound_message_count = 0
+        self._last_write_time: datetime | None = None
         self._last_message_time: datetime | None = None
+        self._device_capabilities: dict[str, Any] = {}
+        self._diagnostics: list[str] = []
 
         self._reconnect_timer = QTimer(self)
         self._reconnect_timer.setSingleShot(True)
@@ -98,6 +107,10 @@ class SerialController(QObject):
         self._worker.raw_line.connect(self._handle_raw_line)
         self._worker.parsed_message.connect(self._handle_parsed_message)
         self._worker.button_event.connect(self.button_event)
+        self._worker.control_event.connect(self.control_event)
+        self._worker.menu_event.connect(self.menu_event)
+        self._worker.device_ready.connect(self._handle_device_ready)
+        self._worker.diagnostic_line.connect(self._handle_diagnostic_line)
         self._worker.arduino_ready.connect(self._handle_ready)
         self._worker.button_count.connect(self._handle_button_count)
         self._worker.invalid_json.connect(self._handle_invalid_json)
@@ -131,9 +144,24 @@ class SerialController(QObject):
             "arduino_ready": self._arduino_ready,
             "last_message_time": self._last_message_time,
             "total_messages": self._total_messages,
+            "outbound_message_count": self._outbound_message_count,
+            "last_write_time": self._last_write_time,
             "invalid_json_count": self._invalid_json_count,
             "unknown_message_count": self._unknown_message_count,
+            "device_capabilities": dict(self._device_capabilities),
+            "diagnostics": list(self._diagnostics[-20:]),
         }
+
+    def send_line(self, line: str) -> None:
+        if not self._connected or self._worker is None:
+            return
+        self._worker.queue_line(line)
+        self._outbound_message_count += 1
+        self._last_write_time = datetime.now()
+        self._emit_stats()
+
+    def send_json(self, payload: dict[str, Any]) -> None:
+        self.send_line(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
     def _handle_connected(self, port: str) -> None:
         self._connected = True
@@ -175,6 +203,19 @@ class SerialController(QObject):
 
     def _handle_button_count(self, count: int) -> None:
         self.log.emit("INFO", f"Arduino button count: {count}")
+        self._emit_stats()
+
+    def _handle_device_ready(self, payload: dict[str, Any]) -> None:
+        self._device_capabilities = dict(payload)
+        firmware = payload.get("firmware_version", "?")
+        self.log.emit("INFO", f"Device ready: firmware {firmware}")
+        self.device_ready.emit(payload)
+        self._emit_stats()
+
+    def _handle_diagnostic_line(self, line: str) -> None:
+        self._diagnostics.append(line)
+        self.log.emit("INFO", line)
+        self.diagnostic_line.emit(line)
         self._emit_stats()
 
     def _handle_invalid_json(self, line: str) -> None:

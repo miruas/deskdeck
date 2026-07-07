@@ -1,4 +1,5 @@
 PySide6
 pyserial
 pynput
+psutil
 pytest

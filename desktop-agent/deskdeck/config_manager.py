@@ -124,6 +124,20 @@ class ConfigManager:
                 "auto_reconnect": True,
                 "reconnect_interval_seconds": DEFAULT_RECONNECT_INTERVAL_SECONDS,
             },
+            "telemetry": {
+                "enabled": True,
+                "refresh_interval_ms": 1000,
+                "active_page": 0,
+                "detail_mode": False,
+                "pinned": False,
+                "auto_rotate": False,
+                "auto_rotate_interval_seconds": 5,
+                "backlight_enabled": True,
+                "notification_timeout_ms": 2500,
+                "top_lcd_address": "0x27",
+                "bottom_lcd_address": "0x26",
+                "disk_path": "C:\\",
+            },
             "input": {},
             "active_profile": DEFAULT_PROFILE_ID,
             "profiles": {
@@ -143,6 +157,7 @@ class ConfigManager:
         config = cls._deep_merge(base, raw)
         config["application"] = cls._normalize_application(config.get("application", {}))
         config["serial"] = cls._normalize_serial(config.get("serial", {}))
+        config["telemetry"] = cls._normalize_telemetry(config.get("telemetry", {}))
         config["input"] = cls._normalize_input(config.get("input", {}))
         config["profiles"] = cls._normalize_profiles(config.get("profiles", {}), config["input"])
 
@@ -188,6 +203,36 @@ class ConfigManager:
             DEFAULT_RECONNECT_INTERVAL_SECONDS,
             minimum=1,
         )
+        return data
+
+    @staticmethod
+    def _normalize_telemetry(raw: dict[str, Any]) -> dict[str, Any]:
+        default = ConfigManager.default_config()["telemetry"]
+        data = ConfigManager._deep_merge(default, raw if isinstance(raw, dict) else {})
+        if "interval_seconds" in data and data.get("refresh_interval_ms") == default["refresh_interval_ms"]:
+            data["refresh_interval_ms"] = ConfigManager._safe_int(data.get("interval_seconds"), 1, minimum=1) * 1000
+        data["enabled"] = bool(data.get("enabled", True))
+        data["refresh_interval_ms"] = ConfigManager._safe_int(data.get("refresh_interval_ms"), 1000, minimum=250)
+        data["active_page"] = ConfigManager._safe_int(data.get("active_page"), 0, minimum=0)
+        data["active_page"] = min(6, data["active_page"])
+        data["detail_mode"] = bool(data.get("detail_mode", False))
+        data["pinned"] = bool(data.get("pinned", False))
+        data["auto_rotate"] = bool(data.get("auto_rotate", False))
+        data["auto_rotate_interval_seconds"] = ConfigManager._safe_int(
+            data.get("auto_rotate_interval_seconds"),
+            5,
+            minimum=1,
+        )
+        data["backlight_enabled"] = bool(data.get("backlight_enabled", True))
+        data["notification_timeout_ms"] = ConfigManager._safe_int(
+            data.get("notification_timeout_ms"),
+            2500,
+            minimum=1,
+        )
+        data["top_lcd_address"] = ConfigManager._normalize_hex_address(data.get("top_lcd_address"), "0x27")
+        data["bottom_lcd_address"] = ConfigManager._normalize_hex_address(data.get("bottom_lcd_address"), "0x26")
+        data["disk_path"] = str(data.get("disk_path") or "C:\\").strip() or "C:\\"
+        data.pop("interval_seconds", None)
         return data
 
     @staticmethod
@@ -294,3 +339,14 @@ class ConfigManager:
         if minimum is not None and number < minimum:
             return default
         return number
+
+    @staticmethod
+    def _normalize_hex_address(value: Any, default: str) -> str:
+        text = str(value or default).strip().lower()
+        try:
+            number = int(text, 16)
+        except ValueError:
+            return default
+        if not 0 <= number <= 0x7F:
+            return default
+        return f"0x{number:02x}"

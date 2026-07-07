@@ -19,16 +19,10 @@ Implemented:
 - Auto-connect to the Arduino serial port
 - System tray/background mode
 - Windows logon auto-start through the current user's Run registry key
-
-Not implemented yet:
-
-- LCD
-- Potentiometer
-- Bluetooth
-- Servo
-- CPU/GPU/system metrics
-- Per-key displays
-- Multi-action macros
+- Two 16 x 2 I2C LCDs
+- Three LCD navigation buttons
+- One potentiometer on A0
+- Local Windows PC telemetry on the LCD menu
 
 ## Hardware
 
@@ -58,6 +52,24 @@ Because of `INPUT_PULLUP`:
 
 Key 10 is displayed as `0` in the desktop app, but its config key and Arduino ID remain `10`.
 
+Additional controls:
+
+| Control | Arduino Mega Pin |
+| --- | --- |
+| SELECT | D32 |
+| BACK | D33 |
+| MODE | D34 |
+| Potentiometer wiper | A0 |
+
+The navigation buttons are wired to GND and use `INPUT_PULLUP`, so pressed reads `LOW`.
+
+The two LCDs share the Mega I2C pins:
+
+| Display | I2C Address | Arduino Mega Pins |
+| --- | --- | --- |
+| Top LCD | `0x27` | SDA D20, SCL D21 |
+| Bottom LCD | `0x26` | SDA D20, SCL D21 |
+
 ## Physical Layout
 
 ```text
@@ -82,6 +94,14 @@ Button events are newline-delimited JSON:
 ```
 
 The firmware does not send action names, file paths, URLs, commands, hotkeys, or macro data. The desktop app only accepts button ID and physical state from Arduino. Actions are loaded from the local JSON config file.
+
+The desktop app also sends local Windows telemetry to the Arduino as compact newline-delimited JSON:
+
+```json
+{"type":"telemetry","host":"DESKTOP","cpu":12,"memory":45,"disk":61,"uptime":"3h 12m"}
+```
+
+This release monitors only the Windows computer running DeskDeck. Homeserver integration is not included.
 
 ## Action Model
 
@@ -145,10 +165,14 @@ Responsibilities:
 
 - Configure D22-D31 as `INPUT_PULLUP`
 - Read 10 buttons
+- Configure D32-D34 as `INPUT_PULLUP` navigation buttons
+- Read the A0 potentiometer
+- Drive `topDisplay` at `0x27` and `bottomDisplay` at `0x26`
 - Debounce every button independently
 - Use `millis()` for non-blocking timing
 - Print startup status
 - Print pressed/released JSON events
+- Receive local PC telemetry JSON and render the LCD menu
 
 The firmware deliberately does not know about profiles or actions.
 
@@ -181,6 +205,8 @@ Responsibilities:
 - Detect serial ports
 - Connect to the Arduino at 115200 baud
 - Parse startup lines and JSON button events
+- Collect local Windows CPU, memory, disk, and uptime telemetry
+- Send telemetry JSON to the Arduino LCD menu
 - Show live key press state
 - Store profiles in `config.json`
 - Run local actions for physical button presses

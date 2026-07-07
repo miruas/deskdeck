@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -47,6 +48,12 @@ class SettingsPage(QWidget):
         self.minimize_to_tray = QCheckBox("Minimize to tray")
         self.auto_connect = QCheckBox("Auto connect on startup")
         self.confirm_dangerous = QCheckBox("Confirm dangerous actions")
+        self.telemetry_enabled = QCheckBox("Send local PC telemetry to Arduino")
+        self.telemetry_interval = QSpinBox()
+        self.telemetry_interval.setRange(250, 60000)
+        self.telemetry_interval.setSingleStep(250)
+        self.telemetry_interval.setSuffix(" ms")
+        self.telemetry_disk_path = QLineEdit()
         self.config_location = QLineEdit(str(config_path))
         self.config_location.setReadOnly(True)
 
@@ -58,6 +65,9 @@ class SettingsPage(QWidget):
         form.addRow("", self.minimize_to_tray)
         form.addRow("", self.auto_connect)
         form.addRow("", self.confirm_dangerous)
+        form.addRow("", self.telemetry_enabled)
+        form.addRow("Telemetry interval", self.telemetry_interval)
+        form.addRow("Telemetry disk path", self.telemetry_disk_path)
         form.addRow("Config file location", self.config_location)
 
         buttons = QHBoxLayout()
@@ -92,6 +102,10 @@ class SettingsPage(QWidget):
         self.minimize_to_tray.setChecked(bool(app.get("minimize_to_tray", False)))
         self.auto_connect.setChecked(bool(app.get("auto_connect_on_startup", False)))
         self.confirm_dangerous.setChecked(bool(app.get("confirm_dangerous_actions", True)))
+        telemetry = config.get("telemetry", {})
+        self.telemetry_enabled.setChecked(bool(telemetry.get("enabled", True)))
+        self.telemetry_interval.setValue(int(telemetry.get("refresh_interval_ms", 1000)))
+        self.telemetry_disk_path.setText(str(telemetry.get("disk_path", "C:\\")))
         self.config_location.setText(str(self.config_path))
 
     def _save(self) -> None:
@@ -104,6 +118,11 @@ class SettingsPage(QWidget):
                     "minimize_to_tray": self.minimize_to_tray.isChecked(),
                     "auto_connect_on_startup": self.auto_connect.isChecked(),
                     "confirm_dangerous_actions": self.confirm_dangerous.isChecked(),
+                },
+                "telemetry": {
+                    "enabled": self.telemetry_enabled.isChecked(),
+                    "refresh_interval_ms": int(self.telemetry_interval.value()),
+                    "disk_path": self.telemetry_disk_path.text().strip() or "C:\\",
                 },
                 "input": {},
             }

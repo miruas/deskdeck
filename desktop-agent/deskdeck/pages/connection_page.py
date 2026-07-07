@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSpinBox,
+    QPlainTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -83,21 +84,42 @@ class ConnectionPage(QWidget):
         self.ready_value = QLabel("No")
         self.last_message_value = QLabel("Never")
         self.total_value = QLabel("0")
+        self.outbound_value = QLabel("0")
+        self.last_write_value = QLabel("Never")
         self.invalid_value = QLabel("0")
         self.unknown_value = QLabel("0")
-        for label in (self.ready_value, self.last_message_value, self.total_value, self.invalid_value, self.unknown_value):
+        self.capabilities_value = QLabel("Unknown")
+        for label in (
+            self.ready_value,
+            self.last_message_value,
+            self.total_value,
+            self.outbound_value,
+            self.last_write_value,
+            self.invalid_value,
+            self.unknown_value,
+            self.capabilities_value,
+        ):
             label.setObjectName("MutedText")
         stats_layout.addRow("Arduino ready", self.ready_value)
         stats_layout.addRow("Last message", self.last_message_value)
         stats_layout.addRow("Total messages", self.total_value)
+        stats_layout.addRow("Outbound messages", self.outbound_value)
+        stats_layout.addRow("Last write", self.last_write_value)
         stats_layout.addRow("Invalid JSON", self.invalid_value)
         stats_layout.addRow("Unknown messages", self.unknown_value)
+        stats_layout.addRow("Capabilities", self.capabilities_value)
+
+        self.diagnostics = QPlainTextEdit()
+        self.diagnostics.setReadOnly(True)
+        self.diagnostics.setMaximumHeight(110)
 
         layout.addWidget(title)
         layout.addWidget(self.status_card)
         layout.addLayout(form)
         layout.addLayout(buttons)
         layout.addWidget(stats)
+        layout.addWidget(QLabel("I2C / LCD Diagnostics"))
+        layout.addWidget(self.diagnostics)
         layout.addStretch(1)
 
         self.refresh_button.clicked.connect(self.refresh_requested)
@@ -140,9 +162,27 @@ class ConnectionPage(QWidget):
             self.last_message_value.setText(last.strftime("%H:%M:%S"))
         else:
             self.last_message_value.setText("Never")
+        last_write = stats.get("last_write_time")
+        if isinstance(last_write, datetime):
+            self.last_write_value.setText(last_write.strftime("%H:%M:%S"))
+        else:
+            self.last_write_value.setText("Never")
         self.total_value.setText(str(stats.get("total_messages", 0)))
+        self.outbound_value.setText(str(stats.get("outbound_message_count", 0)))
         self.invalid_value.setText(str(stats.get("invalid_json_count", 0)))
         self.unknown_value.setText(str(stats.get("unknown_message_count", 0)))
+        capabilities = stats.get("device_capabilities") or {}
+        if isinstance(capabilities, dict) and capabilities:
+            self.capabilities_value.setText(
+                f"{capabilities.get('device', 'Device')} fw {capabilities.get('firmware_version', '?')} | "
+                f"macros {capabilities.get('macro_buttons', '?')} controls {capabilities.get('control_buttons', '?')} "
+                f"LCD {capabilities.get('lcd_count', '?')}"
+            )
+        else:
+            self.capabilities_value.setText("Unknown")
+        diagnostics = stats.get("diagnostics", [])
+        if isinstance(diagnostics, list):
+            self.diagnostics.setPlainText("\n".join(str(line) for line in diagnostics[-20:]))
         self.set_status(
             bool(stats.get("connected")),
             stats.get("port"),
@@ -167,4 +207,3 @@ class ConnectionPage(QWidget):
                 "auto_connect_on_startup": self.auto_connect_startup.isChecked(),
             }
         )
-

@@ -14,6 +14,20 @@
     "auto_reconnect": true,
     "reconnect_interval_seconds": 2
   },
+  "telemetry": {
+    "enabled": true,
+    "refresh_interval_ms": 1000,
+    "active_page": 0,
+    "detail_mode": false,
+    "pinned": false,
+    "auto_rotate": false,
+    "auto_rotate_interval_seconds": 5,
+    "backlight_enabled": true,
+    "notification_timeout_ms": 2500,
+    "top_lcd_address": "0x27",
+    "bottom_lcd_address": "0x26",
+    "disk_path": "C:\\"
+  },
   "input": {},
   "active_profile": "default",
   "profiles": {
