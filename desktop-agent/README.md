@@ -56,6 +56,8 @@ Baud rate is fixed at:
 115200
 ```
 
+When auto-connect is enabled, DeskDeck keeps scanning for the Arduino while disconnected. If the Arduino is plugged in after the app is already running, the app connects automatically when the COM port appears.
+
 ## GUI Layout
 
 The GUI mirrors the physical 2 x 5 button layout:
@@ -123,13 +125,43 @@ The `Logs` page shows:
 
 ## Local Telemetry
 
-DeskDeck monitors only the Windows computer running the desktop app in this release. It sends compact telemetry JSON to the Arduino while the serial connection is open:
+DeskDeck monitors only the Windows computer running the desktop app in this release. It sends rendered LCD frames to the Arduino while the serial connection is open:
 
 - CPU usage
+- CPU cores and frequency
 - Memory usage
+- Swap usage
 - Disk usage for the configured path
+- Disk read/write rate
+- Network download/upload rate
 - Windows uptime
 - Host name
+- OS information
+
+## LCD Menu
+
+Menu state is owned by the desktop app. Arduino only reports physical controls and renders frames.
+
+Pages:
+
+- Overview
+- CPU
+- GPU
+- Memory
+- Disk
+- Network
+- System
+
+Controls:
+
+- SELECT short: detail mode
+- SELECT long: pinned mode
+- BACK short: Overview
+- BACK long: reset menu state
+- MODE short: auto rotate
+- MODE long: backlight
+
+Pinned mode prevents potentiometer page changes and auto rotate. Auto rotate advances every 5 seconds.
 
 Telemetry settings are available on the `Settings` page. Homeserver integration is intentionally not part of this version.
 

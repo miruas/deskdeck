@@ -55,6 +55,8 @@ from deskdeck.theme import Theme
 from deskdeck.widgets.sidebar import Sidebar
 from deskdeck.widgets.toast_widget import ToastWidget
 
+AUTO_PORT_SCAN_INTERVAL_MS = 3000
+
 
 class MainWindow(QMainWindow):
     action_finished = Signal(object)
@@ -78,8 +80,12 @@ class MainWindow(QMainWindow):
         self._current_port: str | None = None
         self._force_exit = False
         self._startup_connect_attempted = False
+        self._manual_disconnect_requested = False
         self._tray_notice_shown = False
         self.tray: QSystemTrayIcon | None = None
+        self._port_watch_timer = QTimer(self)
+        self._port_watch_timer.setInterval(AUTO_PORT_SCAN_INTERVAL_MS)
+        self._port_watch_timer.timeout.connect(self._auto_refresh_ports)
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
         self.setMinimumSize(1200, 760)
@@ -96,9 +102,10 @@ class MainWindow(QMainWindow):
             self._log("ERROR", self.config_manager.last_error)
             self.toast.show_message("Config error, defaults loaded")
 
-        self.serial_controller.refresh_ports()
         if self.config.get("application", {}).get("auto_connect_on_startup", True):
             self._log("INFO", "Auto connect is enabled")
+        self._update_port_watch()
+        self.serial_controller.refresh_ports()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if (
@@ -110,6 +117,7 @@ class MainWindow(QMainWindow):
             self.hide_to_tray()
             event.ignore()
             return
+        self._port_watch_timer.stop()
         self.telemetry_collector.shutdown()
         self.serial_controller.shutdown()
         event.accept()
@@ -216,7 +224,7 @@ class MainWindow(QMainWindow):
 
         self.connection_page.refresh_requested.connect(self.serial_controller.refresh_ports)
         self.connection_page.connect_requested.connect(self._connect_serial)
-        self.connection_page.disconnect_requested.connect(self.serial_controller.disconnect)
+        self.connection_page.disconnect_requested.connect(self._disconnect_serial)
         self.connection_page.settings_changed.connect(self._connection_settings_changed)
 
         self.settings_page.save_settings_requested.connect(self._save_settings)
@@ -269,7 +277,7 @@ class MainWindow(QMainWindow):
 
         open_action.triggered.connect(self.show_from_tray)
         connect_action.triggered.connect(self._connect_serial_from_config)
-        disconnect_action.triggered.connect(self.serial_controller.disconnect)
+        disconnect_action.triggered.connect(self._disconnect_serial)
         exit_action.triggered.connect(self._exit_from_tray)
 
         for profile_id, name in self.profile_manager.list_profiles():
@@ -331,6 +339,25 @@ class MainWindow(QMainWindow):
         self._refresh_header()
         self._refresh_status()
         self._rebuild_tray_menu()
+        self._update_port_watch()
+
+    def _auto_connect_enabled(self) -> bool:
+        return bool(self.config.get("application", {}).get("auto_connect_on_startup", True))
+
+    def _update_port_watch(self) -> None:
+        if self._auto_connect_enabled() and not self._manual_disconnect_requested:
+            if not self._port_watch_timer.isActive():
+                self._port_watch_timer.start()
+        else:
+            self._port_watch_timer.stop()
+
+    def _auto_refresh_ports(self) -> None:
+        if self._manual_disconnect_requested or self.serial_controller.active:
+            return
+        if not self._auto_connect_enabled():
+            self._update_port_watch()
+            return
+        self.serial_controller.refresh_ports()
 
     def _configure_menu(self) -> None:
         telemetry = self.config.get("telemetry", {})
@@ -497,9 +524,10 @@ class MainWindow(QMainWindow):
             self._save_config()
 
         if (
-            not self._startup_connect_attempted
-            and self.config.get("application", {}).get("auto_connect_on_startup", True)
+            self._auto_connect_enabled()
+            and not self._manual_disconnect_requested
             and best_port
+            and not self.serial_controller.active
         ):
             self._startup_connect_attempted = True
             self._connect_serial(
@@ -542,6 +570,8 @@ class MainWindow(QMainWindow):
             self.toast.show_message("No COM port selected")
             self._log("WARNING", "No COM port selected")
             return
+        self._manual_disconnect_requested = False
+        self._update_port_watch()
         self.config["serial"]["port"] = port
         self.config["serial"]["baud_rate"] = baud_rate
         self.config["serial"]["auto_reconnect"] = auto_reconnect
@@ -553,6 +583,11 @@ class MainWindow(QMainWindow):
             auto_reconnect=auto_reconnect,
             reconnect_interval_seconds=reconnect_interval_seconds,
         )
+
+    def _disconnect_serial(self) -> None:
+        self._manual_disconnect_requested = True
+        self._update_port_watch()
+        self.serial_controller.disconnect()
 
     def _connection_changed(self, connected: bool, port: str) -> None:
         self._connected = connected
@@ -624,6 +659,8 @@ class MainWindow(QMainWindow):
             self.config["application"].get("auto_connect_on_startup", True),
         )
         self._save_config()
+        self._manual_disconnect_requested = False
+        self._update_port_watch()
 
     def _save_settings(self, values: dict[str, Any]) -> None:
         self.config["application"].update(values.get("application", {}))
@@ -632,6 +669,8 @@ class MainWindow(QMainWindow):
         self._save_config()
         self._configure_menu()
         self._configure_telemetry()
+        self._manual_disconnect_requested = False
+        self._update_port_watch()
         self._apply_theme()
         self._refresh_all()
         self.toast.show_message("Config saved")
@@ -650,6 +689,8 @@ class MainWindow(QMainWindow):
         self.button_controller = ButtonController(self.profile_manager.get_button_config)
         self._configure_menu()
         self._configure_telemetry()
+        self._manual_disconnect_requested = False
+        self._update_port_watch()
         self._apply_theme()
         self._refresh_all()
         self.toast.show_message("Config reloaded")
@@ -663,6 +704,8 @@ class MainWindow(QMainWindow):
         self._save_config()
         self._configure_menu()
         self._configure_telemetry()
+        self._manual_disconnect_requested = False
+        self._update_port_watch()
         self._apply_theme()
         self._refresh_all()
         self.toast.show_message("Settings reset")
@@ -673,6 +716,7 @@ class MainWindow(QMainWindow):
 
     def _exit_from_tray(self) -> None:
         self._force_exit = True
+        self._port_watch_timer.stop()
         self.telemetry_collector.shutdown()
         self.serial_controller.shutdown()
         QApplication.quit()

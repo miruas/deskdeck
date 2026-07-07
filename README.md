@@ -63,12 +63,12 @@ Additional controls:
 
 The navigation buttons are wired to GND and use `INPUT_PULLUP`, so pressed reads `LOW`.
 
-The two LCDs share the Mega I2C pins:
+The top LCD uses the Mega hardware I2C bus. The bottom LCD uses a separate software I2C bus so both LCD backpacks can keep the same `0x27` address.
 
 | Display | I2C Address | Arduino Mega Pins |
 | --- | --- | --- |
 | Top LCD | `0x27` | SDA D20, SCL D21 |
-| Bottom LCD | `0x26` | SDA D20, SCL D21 |
+| Bottom LCD | `0x27` | SDA D53, SCL D52 |
 
 ## Physical Layout
 
@@ -86,7 +86,7 @@ STREAM_DECK_READY
 BUTTON_COUNT=10
 ```
 
-Button events are newline-delimited JSON:
+Macro button events are newline-delimited JSON:
 
 ```json
 {"type":"button","id":1,"action":"pressed"}
@@ -95,13 +95,65 @@ Button events are newline-delimited JSON:
 
 The firmware does not send action names, file paths, URLs, commands, hotkeys, or macro data. The desktop app only accepts button ID and physical state from Arduino. Actions are loaded from the local JSON config file.
 
-The desktop app also sends local Windows telemetry to the Arduino as compact newline-delimited JSON:
+Control button events are also physical-state-only JSON:
 
 ```json
-{"type":"telemetry","host":"DESKTOP","cpu":12,"memory":45,"disk":61,"uptime":"3h 12m"}
+{"type":"control","control":"select","action":"pressed"}
+{"type":"control","control":"select","action":"released"}
+```
+
+Potentiometer page changes are emitted only when the filtered A0 value crosses a menu page boundary:
+
+```json
+{"type":"menu","control":"pot","action":"page_changed","page":2,"raw":348,"normalized":0.340}
+```
+
+The desktop app sends LCD frames and notifications to Arduino:
+
+```json
+{"type":"display_frame","top":{"line1":"CPU 42%    58C","line2":"RAM 9.2 / 32G"},"bottom":{"line1":"> CPU Details","line2":"Page 2/7  LIVE"}}
 ```
 
 This release monitors only the Windows computer running DeskDeck. Homeserver integration is not included.
+
+## LCD Menu
+
+The desktop app owns the menu state. Arduino only reports physical input and renders display commands.
+
+Pages:
+
+```text
+0 Overview
+1 CPU
+2 GPU
+3 Memory
+4 Disk
+5 Network
+6 System
+```
+
+Controls:
+
+- SELECT short press: toggles detail mode.
+- SELECT long press: toggles pinned mode.
+- BACK short press: returns to Overview.
+- BACK long press: resets menu state.
+- MODE short press: toggles auto rotate.
+- MODE long press: toggles LCD backlight.
+
+Auto rotate advances every 5 seconds through Overview, CPU, GPU, Memory, Disk, Network, and System. Pinned mode blocks potentiometer page changes and auto rotate.
+
+Startup LCD text before the first desktop frame:
+
+```text
+Top:
+DeskDeck v0.2
+Waiting for PC
+
+Bottom:
+USB Serial Ready
+Page: Overview
+```
 
 ## Action Model
 
@@ -167,7 +219,8 @@ Responsibilities:
 - Read 10 buttons
 - Configure D32-D34 as `INPUT_PULLUP` navigation buttons
 - Read the A0 potentiometer
-- Drive `topDisplay` at `0x27` and `bottomDisplay` at `0x26`
+- Drive `topDisplay` on hardware I2C at `0x27`
+- Drive `bottomDisplay` on software I2C SDA D53 / SCL D52 at `0x27`
 - Debounce every button independently
 - Use `millis()` for non-blocking timing
 - Print startup status

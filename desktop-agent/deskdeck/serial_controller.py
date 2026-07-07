@@ -65,6 +65,10 @@ class SerialController(QObject):
     def arduino_ready(self) -> bool:
         return self._arduino_ready
 
+    @property
+    def active(self) -> bool:
+        return self._connected or self._thread is not None or self._worker is not None
+
     def refresh_ports(self) -> list[SerialPortInfo]:
         ports: list[SerialPortInfo] = []
         if list_ports is None:
