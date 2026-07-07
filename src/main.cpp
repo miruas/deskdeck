@@ -22,7 +22,7 @@ constexpr int POT_DEADBAND_RAW = 8;
 constexpr int POT_HYSTERESIS_RAW = 16;
 
 constexpr uint8_t TOP_LCD_ADDRESS = 0x27;
-constexpr uint8_t BOTTOM_LCD_ADDRESS = 0x26;
+constexpr uint8_t BOTTOM_LCD_ADDRESS = 0x27;
 
 constexpr uint8_t BUTTON_1_PIN = 22;
 constexpr uint8_t BUTTON_2_PIN = 23;
@@ -39,9 +39,159 @@ constexpr uint8_t NAV_SELECT_PIN = 32;
 constexpr uint8_t NAV_BACK_PIN = 33;
 constexpr uint8_t NAV_MODE_PIN = 34;
 constexpr uint8_t POTENTIOMETER_PIN = A0;
+constexpr uint8_t BOTTOM_LCD_SCL_PIN = 52;
+constexpr uint8_t BOTTOM_LCD_SDA_PIN = 53;
 
 LiquidCrystal_I2C topDisplay(TOP_LCD_ADDRESS, LCD_COLUMNS, LCD_ROWS);
-LiquidCrystal_I2C bottomDisplay(BOTTOM_LCD_ADDRESS, LCD_COLUMNS, LCD_ROWS);
+
+class SoftwareI2cPcf8574Lcd {
+ public:
+  SoftwareI2cPcf8574Lcd(uint8_t address, uint8_t sdaPin, uint8_t sclPin)
+      : address_(address), sdaPin_(sdaPin), sclPin_(sclPin), backlightMask_(PCF8574_LCD_BACKLIGHT) {}
+
+  void init() {
+    sdaHigh();
+    sclHigh();
+    delay(50);
+    write4Bits(0x03 << 4);
+    delayMicroseconds(4500);
+    write4Bits(0x03 << 4);
+    delayMicroseconds(4500);
+    write4Bits(0x03 << 4);
+    delayMicroseconds(150);
+    write4Bits(0x02 << 4);
+    command(0x28);
+    command(0x08);
+    command(0x01);
+    delayMicroseconds(2000);
+    command(0x06);
+    command(0x0C);
+  }
+
+  bool probe() {
+    start();
+    const bool acknowledged = writeByte((address_ << 1) | 0);
+    stop();
+    return acknowledged;
+  }
+
+  void backlight() {
+    backlightMask_ = PCF8574_LCD_BACKLIGHT;
+    expanderWrite(0);
+  }
+
+  void noBacklight() {
+    backlightMask_ = PCF8574_LCD_NOBACKLIGHT;
+    expanderWrite(0);
+  }
+
+  void setCursor(uint8_t col, uint8_t row) {
+    static const uint8_t rowOffsets[] = {0x00, 0x40};
+    command(0x80 | (col + rowOffsets[row < LCD_ROWS ? row : 0]));
+  }
+
+  void print(char value) {
+    write(value);
+  }
+
+ private:
+  static constexpr uint8_t PCF8574_LCD_BACKLIGHT = 0x08;
+  static constexpr uint8_t PCF8574_LCD_NOBACKLIGHT = 0x00;
+  static constexpr uint8_t ENABLE = 0x04;
+  static constexpr uint8_t RS = 0x01;
+  static constexpr uint8_t I2C_DELAY_US = 5;
+
+  uint8_t address_;
+  uint8_t sdaPin_;
+  uint8_t sclPin_;
+  uint8_t backlightMask_;
+
+  void sdaHigh() {
+    pinMode(sdaPin_, INPUT_PULLUP);
+  }
+
+  void sdaLow() {
+    pinMode(sdaPin_, OUTPUT);
+    digitalWrite(sdaPin_, LOW);
+  }
+
+  void sclHigh() {
+    pinMode(sclPin_, INPUT_PULLUP);
+    delayMicroseconds(I2C_DELAY_US);
+  }
+
+  void sclLow() {
+    pinMode(sclPin_, OUTPUT);
+    digitalWrite(sclPin_, LOW);
+    delayMicroseconds(I2C_DELAY_US);
+  }
+
+  void start() {
+    sdaHigh();
+    sclHigh();
+    sdaLow();
+    sclLow();
+  }
+
+  void stop() {
+    sdaLow();
+    sclHigh();
+    sdaHigh();
+    delayMicroseconds(I2C_DELAY_US);
+  }
+
+  bool writeByte(uint8_t value) {
+    for (uint8_t mask = 0x80; mask != 0; mask >>= 1) {
+      if (value & mask) {
+        sdaHigh();
+      } else {
+        sdaLow();
+      }
+      sclHigh();
+      sclLow();
+    }
+
+    sdaHigh();
+    sclHigh();
+    const bool acknowledged = digitalRead(sdaPin_) == LOW;
+    sclLow();
+    return acknowledged;
+  }
+
+  void expanderWrite(uint8_t value) {
+    start();
+    writeByte((address_ << 1) | 0);
+    writeByte(value | backlightMask_);
+    stop();
+  }
+
+  void pulseEnable(uint8_t value) {
+    expanderWrite(value | ENABLE);
+    delayMicroseconds(1);
+    expanderWrite(value & ~ENABLE);
+    delayMicroseconds(50);
+  }
+
+  void write4Bits(uint8_t value) {
+    expanderWrite(value);
+    pulseEnable(value);
+  }
+
+  void send(uint8_t value, uint8_t mode) {
+    write4Bits((value & 0xF0) | mode);
+    write4Bits(((value << 4) & 0xF0) | mode);
+  }
+
+  void command(uint8_t value) {
+    send(value, 0);
+  }
+
+  void write(uint8_t value) {
+    send(value, RS);
+  }
+};
+
+SoftwareI2cPcf8574Lcd bottomDisplay(BOTTOM_LCD_ADDRESS, BOTTOM_LCD_SDA_PIN, BOTTOM_LCD_SCL_PIN);
 
 struct Button {
   uint8_t pin;
@@ -326,22 +476,32 @@ void scanI2cBus() {
   }
 
   displayState.topPresent = scanAddress(TOP_LCD_ADDRESS);
-  displayState.bottomPresent = scanAddress(BOTTOM_LCD_ADDRESS);
+  displayState.bottomPresent = bottomDisplay.probe();
+  if (displayState.bottomPresent) {
+    Serial.print(F("SOFTWARE_I2C_DEVICE_FOUND="));
+    printHexAddress(BOTTOM_LCD_ADDRESS);
+    Serial.println();
+  }
 
   Serial.print(F("LCD_TOP_READY="));
   Serial.println(displayState.topPresent ? 1 : 0);
   Serial.print(F("LCD_BOTTOM_READY="));
   Serial.println(displayState.bottomPresent ? 1 : 0);
+  Serial.print(F("LCD_TOP_BUS=HARDWARE_I2C_ADDRESS_"));
+  printHexAddress(TOP_LCD_ADDRESS);
+  Serial.println();
+  Serial.print(F("LCD_BOTTOM_BUS=SOFTWARE_I2C_SDA_"));
+  Serial.print(BOTTOM_LCD_SDA_PIN);
+  Serial.print(F("_SCL_"));
+  Serial.print(BOTTOM_LCD_SCL_PIN);
+  Serial.print(F("_ADDRESS_"));
+  printHexAddress(BOTTOM_LCD_ADDRESS);
+  Serial.println();
 
-  if (TOP_LCD_ADDRESS == BOTTOM_LCD_ADDRESS) {
-    Serial.println(F("LCD_DIAGNOSTIC=TOP_BOTTOM_ADDRESS_DUPLICATE"));
-  }
   if (foundCount == 0) {
-    Serial.println(F("LCD_DIAGNOSTIC=NO_I2C_DEVICES_FOUND"));
+    Serial.println(F("LCD_DIAGNOSTIC=NO_HARDWARE_I2C_DEVICES_FOUND"));
   } else if (!displayState.topPresent || !displayState.bottomPresent) {
     Serial.println(F("LCD_DIAGNOSTIC=EXPECTED_LCD_ADDRESS_MISSING"));
-  } else if (foundCount < LCD_COUNT) {
-    Serial.println(F("LCD_DIAGNOSTIC=ONLY_ONE_I2C_DEVICE_FOUND"));
   }
 }
 
@@ -459,7 +619,8 @@ void maybeExpireNotification(unsigned long now) {
   }
 }
 
-void renderBuffer(LiquidCrystal_I2C &lcd, LcdBuffer &normal, LcdBuffer &notification, bool notificationActive) {
+template <typename LcdType>
+void renderBuffer(LcdType &lcd, LcdBuffer &normal, LcdBuffer &notification, bool notificationActive) {
   LcdBuffer &effective = notificationActive ? notification : normal;
   for (uint8_t row = 0; row < LCD_ROWS; ++row) {
     for (uint8_t col = 0; col < LCD_COLUMNS; ++col) {

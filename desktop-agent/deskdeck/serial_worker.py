@@ -128,8 +128,11 @@ class SerialWorker(QObject):
             return
         if (
             line.startswith("I2C_DEVICE_FOUND=")
+            or line.startswith("SOFTWARE_I2C_DEVICE_FOUND=")
             or line.startswith("LCD_TOP_READY=")
             or line.startswith("LCD_BOTTOM_READY=")
+            or line.startswith("LCD_TOP_BUS=")
+            or line.startswith("LCD_BOTTOM_BUS=")
             or line.startswith("LCD_DIAGNOSTIC=")
             or line.startswith("DISPLAY_JSON_ERROR=")
         ):
