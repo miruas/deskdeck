@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Iterable
 
-from deskdeck.constants import DEFAULT_MAX_LOG_LINES
+from deskdeck.constants import DEFAULT_MAX_LOG_LINES, PROJECT_ROOT
 
 
 @dataclass(frozen=True)
@@ -67,8 +67,13 @@ class LogStore:
 
 
 def configure_python_logging() -> None:
+    log_path = PROJECT_ROOT / "deskdeck.log"
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        handlers=[
+            logging.FileHandler(log_path, encoding="utf-8"),
+            logging.StreamHandler(),
+        ],
+        force=True,
     )
-

@@ -104,7 +104,7 @@ class MenuController(QObject):
         self.state.last_pot_normalized = float(payload.get("normalized", self.state.last_pot_normalized))
         if not self.state.pinned:
             self.state.active_page = page
-            self.state.auto_rotate = False
+            self.state.detail_mode = False
         self._timer.start(self.auto_rotate_interval_seconds * 1000)
         self._emit()
         return True
@@ -113,6 +113,7 @@ class MenuController(QObject):
         if self.state.pinned:
             return
         self.state.active_page = self._valid_page(page)
+        self.state.detail_mode = False
         self._timer.start(self.auto_rotate_interval_seconds * 1000)
         self._emit()
 
@@ -143,8 +144,8 @@ class MenuController(QObject):
         elif control == "select" and press_type == "long":
             self.state.pinned = not self.state.pinned
         elif control == "back" and press_type == "short":
-            if not self.state.pinned:
-                self.state.active_page = 0
+            self.state.active_page = 0
+            self.state.detail_mode = False
         elif control == "back" and press_type == "long":
             self.reset()
             return

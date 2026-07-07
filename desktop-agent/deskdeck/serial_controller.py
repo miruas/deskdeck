@@ -44,6 +44,7 @@ class SerialController(QObject):
         self._invalid_json_count = 0
         self._unknown_message_count = 0
         self._outbound_message_count = 0
+        self._display_tx_log_count = 0
         self._last_write_time: datetime | None = None
         self._last_message_time: datetime | None = None
         self._device_capabilities: dict[str, Any] = {}
@@ -165,6 +166,15 @@ class SerialController(QObject):
         self._emit_stats()
 
     def send_json(self, payload: dict[str, Any]) -> None:
+        if payload.get("type") == "display_frame" and self._display_tx_log_count < 20:
+            top = payload.get("top", {}) if isinstance(payload.get("top"), dict) else {}
+            bottom = payload.get("bottom", {}) if isinstance(payload.get("bottom"), dict) else {}
+            self._display_tx_log_count += 1
+            self.log.emit(
+                "DEBUG",
+                f"TX display_frame top='{top.get('line1', '')}'/'{top.get('line2', '')}' "
+                f"bottom='{bottom.get('line1', '')}'/'{bottom.get('line2', '')}'",
+            )
         self.send_line(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
     def _handle_connected(self, port: str) -> None:

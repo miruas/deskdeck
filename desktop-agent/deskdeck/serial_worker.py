@@ -134,6 +134,12 @@ class SerialWorker(QObject):
             or line.startswith("LCD_TOP_BUS=")
             or line.startswith("LCD_BOTTOM_BUS=")
             or line.startswith("LCD_DIAGNOSTIC=")
+            or line.startswith("DISPLAY_FRAME_OK")
+            or line.startswith("DISPLAY_RENDER_")
+            or line.startswith("DISPLAY_WRITE_NOW")
+            or line.startswith("DISPLAY_REINIT")
+            or line.startswith("DISPLAY_TOP")
+            or line.startswith("DISPLAY_BOTTOM")
             or line.startswith("DISPLAY_JSON_ERROR=")
         ):
             self.diagnostic_line.emit(line)

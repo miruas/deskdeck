@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import os
+import time
 from typing import Any
 
 from PySide6.QtCore import QEvent, QTimer, Qt, Signal
@@ -37,12 +38,15 @@ from deskdeck.display_protocol import (
     display_backlight_payload,
     display_notification_payload,
     display_frame_payload,
+    page_name,
 )
+from deskdeck.homeserver_telemetry import HomeserverCollector, settings_from_config
 from deskdeck.logger import LogStore
 from deskdeck.menu_controller import MenuController
-from deskdeck.models import ActionExecutionResult, ButtonOutcome, SerialPortInfo, summarize_action
+from deskdeck.models import ActionExecutionResult, ButtonOutcome, SerialPortInfo, button_gui_label, summarize_action
 from deskdeck.pages.connection_page import ConnectionPage
 from deskdeck.pages.device_page import DevicePage
+from deskdeck.pages.homeserver_page import HomeserverPage
 from deskdeck.pages.keymap_page import KeymapPage
 from deskdeck.pages.logs_page import LogsPage
 from deskdeck.pages.profiles_page import ProfilesPage
@@ -71,13 +75,24 @@ class MainWindow(QMainWindow):
         self.action_executor = ActionExecutor(logger=self._log)
         self.serial_controller = SerialController()
         self.telemetry_collector = TelemetryCollector(self)
+        self.homeserver_collector = HomeserverCollector(self)
         self.menu_controller = MenuController(parent=self)
         self._latest_telemetry: dict[str, Any] = {}
+        self._latest_homeserver: dict[str, Any] = {"status": "offline", "online": False}
         self._last_display_frame: dict[str, Any] | None = None
         self._last_action_context: tuple[int, str] | None = None
+        self._bottom_notification: tuple[str, str] | None = None
+        self._homeserver_seen_online = False
+        self._homeserver_last_status: str | None = None
+        self._display_debug_log_count = 0
+        self._display_serial_ready = False
+        self._display_frame_in_flight = False
+        self._last_display_serial_send = 0.0
+        self._pending_display_payload: dict[str, Any] | None = None
         self._last_event = "None"
         self._connected = False
         self._current_port: str | None = None
+        self._available_ports: list[SerialPortInfo] = []
         self._force_exit = False
         self._startup_connect_attempted = False
         self._manual_disconnect_requested = False
@@ -86,6 +101,15 @@ class MainWindow(QMainWindow):
         self._port_watch_timer = QTimer(self)
         self._port_watch_timer.setInterval(AUTO_PORT_SCAN_INTERVAL_MS)
         self._port_watch_timer.timeout.connect(self._auto_refresh_ports)
+        self._notification_timer = QTimer(self)
+        self._notification_timer.setSingleShot(True)
+        self._notification_timer.timeout.connect(self._clear_bottom_notification)
+        self._display_rate_timer = QTimer(self)
+        self._display_rate_timer.setSingleShot(True)
+        self._display_rate_timer.timeout.connect(self._flush_pending_display_frame)
+        self._display_ack_timer = QTimer(self)
+        self._display_ack_timer.setSingleShot(True)
+        self._display_ack_timer.timeout.connect(self._display_frame_timeout)
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
         self.setMinimumSize(1200, 760)
@@ -97,6 +121,7 @@ class MainWindow(QMainWindow):
         self._refresh_all()
         self._configure_menu()
         self._configure_telemetry()
+        self._configure_homeserver()
 
         if self.config_manager.last_error:
             self._log("ERROR", self.config_manager.last_error)
@@ -119,6 +144,7 @@ class MainWindow(QMainWindow):
             return
         self._port_watch_timer.stop()
         self.telemetry_collector.shutdown()
+        self.homeserver_collector.shutdown()
         self.serial_controller.shutdown()
         event.accept()
 
@@ -178,6 +204,7 @@ class MainWindow(QMainWindow):
         self.profiles_page = ProfilesPage()
         self.connection_page = ConnectionPage()
         self.telemetry_page = TelemetryPage()
+        self.homeserver_page = HomeserverPage()
         self.logs_page = LogsPage(self.log_store)
         self.settings_page = SettingsPage(self.config_manager.path)
 
@@ -187,6 +214,7 @@ class MainWindow(QMainWindow):
             "profiles": self.profiles_page,
             "connection": self.connection_page,
             "telemetry": self.telemetry_page,
+            "homeserver": self.homeserver_page,
             "logs": self.logs_page,
             "settings": self.settings_page,
         }
@@ -238,6 +266,7 @@ class MainWindow(QMainWindow):
         self.serial_controller.menu_event.connect(self._serial_menu_event)
         self.serial_controller.connection_changed.connect(self._connection_changed)
         self.serial_controller.ready_changed.connect(lambda _ready: self._refresh_status())
+        self.serial_controller.diagnostic_line.connect(self._serial_diagnostic_line)
         self.serial_controller.stats_changed.connect(self._serial_stats_changed)
         self.serial_controller.ports_refreshed.connect(self._ports_refreshed)
         self.telemetry_collector.telemetry_ready.connect(self._send_telemetry)
@@ -252,6 +281,14 @@ class MainWindow(QMainWindow):
         self.telemetry_page.telemetry_toggle_requested.connect(self._set_telemetry_enabled)
         self.telemetry_page.force_refresh_requested.connect(self.telemetry_collector.force_refresh)
         self.telemetry_page.refresh_interval_changed.connect(self._telemetry_interval_changed)
+        self.homeserver_page.test_connection_requested.connect(self._test_homeserver_connection)
+        self.homeserver_page.open_terminal_requested.connect(self._open_homeserver_terminal)
+        self.homeserver_page.force_refresh_requested.connect(self.homeserver_collector.force_refresh)
+        self.homeserver_page.save_settings_requested.connect(lambda values: self._apply_homeserver_settings(values, save=True))
+        self.homeserver_collector.telemetry_ready.connect(self._homeserver_telemetry_ready)
+        self.homeserver_collector.status_changed.connect(self._homeserver_status_changed)
+        self.homeserver_collector.error.connect(lambda message: self._log("WARNING", f"Homeserver: {message}"))
+        self.serial_controller.device_ready.connect(self._device_ready)
 
         self.action_finished.connect(self._action_finished)
 
@@ -335,6 +372,8 @@ class MainWindow(QMainWindow):
         self.connection_page.set_auto_connect_startup(self.config.get("application", {}).get("auto_connect_on_startup", False))
         self.connection_page.set_stats(self.serial_controller.stats())
         self.telemetry_page.set_refresh_interval(int(self.config.get("telemetry", {}).get("refresh_interval_ms", 1000)))
+        self.homeserver_page.set_settings(settings_from_config(self.config.get("homeserver", {})).as_config())
+        self.homeserver_page.set_status(self._latest_homeserver)
         self.settings_page.load_config(self.config)
         self._refresh_header()
         self._refresh_status()
@@ -371,6 +410,14 @@ class MainWindow(QMainWindow):
             int(telemetry.get("refresh_interval_ms", 1000)),
             str(telemetry.get("disk_path", "C:\\")),
         )
+
+    def _configure_homeserver(self) -> None:
+        settings = self.homeserver_collector.configure(
+            bool(self.config.get("homeserver", {}).get("enabled", True)),
+            self.config.get("homeserver", {}),
+        )
+        self.config["homeserver"] = settings.as_config()
+        self.homeserver_page.set_settings(self.config["homeserver"])
 
     def _refresh_header(self) -> None:
         profile_name = self.profile_manager.active_profile_name()
@@ -459,6 +506,7 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 self._log("WARNING", f"Action cancelled: {name}")
+                self._send_action_notification(outcome.button_id or 1, str(name), "CANCELLED")
                 return
 
         self._last_action_context = (outcome.button_id or 1, str(name))
@@ -475,7 +523,7 @@ class MainWindow(QMainWindow):
         self._log(level, result.message)
         if self._last_action_context is not None:
             button_id, name = self._last_action_context
-            self._send_action_notification(button_id, name, "SUCCESS" if result.success else "FAILED")
+            self._send_action_notification(button_id, name, "LAUNCHED" if result.success else "FAILED")
         self.toast.show_message("Action started" if result.success else "Action failed")
 
     def _create_profile(self, name: str) -> None:
@@ -515,11 +563,12 @@ class MainWindow(QMainWindow):
         self._log("INFO", f"Active profile: {self.profile_manager.active_profile_name()}")
 
     def _ports_refreshed(self, ports: list[SerialPortInfo]) -> None:
+        self._available_ports = list(ports)
         selected = self.config.get("serial", {}).get("port")
         best_port = self._choose_serial_port(ports, selected)
         self.connection_page.set_ports(ports, best_port)
 
-        if best_port and not selected:
+        if best_port and best_port != selected:
             self.config["serial"]["port"] = best_port
             self._save_config()
 
@@ -540,14 +589,20 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _choose_serial_port(ports: list[SerialPortInfo], configured_port: str | None) -> str | None:
         available = {port.port for port in ports}
-        if configured_port in available:
-            return configured_port
-
         markers = ("arduino", "mega", "ch340", "wch", "usb-serial", "usb serial", "2341", "2a03", "1a86")
+        configured_info = next((port for port in ports if port.port == configured_port), None)
+        if configured_info is not None:
+            haystack = f"{configured_info.port} {configured_info.description} {configured_info.hwid}".lower()
+            if any(marker in haystack for marker in markers):
+                return configured_info.port
+
         for port in ports:
             haystack = f"{port.port} {port.description} {port.hwid}".lower()
             if any(marker in haystack for marker in markers):
                 return port.port
+
+        if configured_port in available:
+            return configured_port
 
         return ports[0].port if len(ports) == 1 else None
 
@@ -570,6 +625,10 @@ class MainWindow(QMainWindow):
             self.toast.show_message("No COM port selected")
             self._log("WARNING", "No COM port selected")
             return
+        preferred_port = self._choose_serial_port(self._available_ports, port) if self._available_ports else port
+        if preferred_port and preferred_port != port:
+            self._log("INFO", f"Using Arduino port {preferred_port} instead of {port}")
+            port = preferred_port
         self._manual_disconnect_requested = False
         self._update_port_watch()
         self.config["serial"]["port"] = port
@@ -595,18 +654,105 @@ class MainWindow(QMainWindow):
         self._refresh_status()
         self.toast.show_message(f"Connected to {port}" if connected else "Connection lost")
         if connected:
+            self._display_serial_ready = False
+            self._display_frame_in_flight = False
             self._send_display_frame()
+        else:
+            self._display_serial_ready = False
+            self._display_frame_in_flight = False
+            self._display_ack_timer.stop()
 
     def _send_telemetry(self, payload: dict[str, Any]) -> None:
         self._latest_telemetry = payload
         self.telemetry_page.set_telemetry(payload)
         self._send_display_frame()
 
+    def _device_ready(self, _payload: dict[str, Any]) -> None:
+        self._display_serial_ready = True
+        QTimer.singleShot(1200, self._schedule_display_frame_resends)
+
+    def _schedule_display_frame_resends(self) -> None:
+        self._send_display_frame()
+        for delay_ms in (500, 1500, 3000, 5000, 8000):
+            QTimer.singleShot(delay_ms, self._send_display_frame)
+
     def _send_display_frame(self) -> None:
-        payload = build_display_frame(self._latest_telemetry, self.menu_controller.snapshot())
+        state = self.menu_controller.snapshot()
+        stats = self.serial_controller.stats()
+        capabilities = stats.get("device_capabilities", {}) if isinstance(stats.get("device_capabilities"), dict) else {}
+        state.update(
+            {
+                "app_version": APP_VERSION,
+                "firmware_version": capabilities.get("firmware_version"),
+                "serial_connected": bool(stats.get("connected")),
+            }
+        )
+        telemetry = dict(self._latest_telemetry)
+        telemetry["server"] = dict(self._latest_homeserver)
+        payload = build_display_frame(telemetry, state)
         self._last_display_frame = payload
-        self.telemetry_page.set_preview(payload)
+        self.telemetry_page.set_preview(self._preview_payload(payload))
+        if self._display_debug_log_count < 20:
+            self._display_debug_log_count += 1
+            top = payload.get("top", {})
+            bottom = payload.get("bottom", {})
+            self._log(
+                "DEBUG",
+                f"Display frame built top='{top.get('line1', '')}'/'{top.get('line2', '')}' "
+                f"bottom='{bottom.get('line1', '')}'/'{bottom.get('line2', '')}'",
+            )
+        self._queue_display_frame_payload(payload)
+
+    def _queue_display_frame_payload(self, payload: dict[str, Any]) -> None:
+        if not self._display_serial_ready or not self.serial_controller.arduino_ready:
+            self._pending_display_payload = payload
+            return
+        if self._display_frame_in_flight:
+            self._pending_display_payload = payload
+            return
+        now = time.monotonic()
+        elapsed_ms = (now - self._last_display_serial_send) * 1000
+        if elapsed_ms >= 300:
+            self._pending_display_payload = None
+            self._send_serial_display_payload(payload)
+            return
+        self._pending_display_payload = payload
+        if not self._display_rate_timer.isActive():
+            self._display_rate_timer.start(max(1, int(300 - elapsed_ms)))
+
+    def _flush_pending_display_frame(self) -> None:
+        payload = self._pending_display_payload
+        if payload is None:
+            return
+        if not self._display_serial_ready or not self.serial_controller.arduino_ready:
+            return
+        if self._display_frame_in_flight:
+            return
+        now = time.monotonic()
+        elapsed_ms = (now - self._last_display_serial_send) * 1000
+        if elapsed_ms < 300:
+            self._display_rate_timer.start(max(1, int(300 - elapsed_ms)))
+            return
+        self._pending_display_payload = None
+        self._send_serial_display_payload(payload)
+
+    def _send_serial_display_payload(self, payload: dict[str, Any]) -> None:
+        self._last_display_serial_send = time.monotonic()
+        self._display_frame_in_flight = True
+        self._display_ack_timer.start(2500)
         self.serial_controller.send_json(payload)
+
+    def _display_frame_timeout(self) -> None:
+        self._display_frame_in_flight = False
+        if self._pending_display_payload is not None:
+            self._display_rate_timer.start(1)
+
+    def _serial_diagnostic_line(self, line: str) -> None:
+        if line == "DISPLAY_FRAME_OK" or line.startswith("DISPLAY_JSON_ERROR="):
+            self._display_frame_in_flight = False
+            self._display_ack_timer.stop()
+            if self._pending_display_payload is not None:
+                self._display_rate_timer.start(100)
 
     def _send_backlight(self, enabled: bool) -> None:
         self.serial_controller.send_json(display_backlight_payload("both", enabled))
@@ -616,14 +762,34 @@ class MainWindow(QMainWindow):
 
     def _send_action_notification(self, button_id: int, action_name: str, status: str) -> None:
         timeout = int(self.config.get("telemetry", {}).get("notification_timeout_ms", 2500))
-        self.serial_controller.send_json(
-            display_notification_payload("bottom", f"KEY {button_id}: {action_name}", status, timeout)
-        )
+        label = button_gui_label(button_id)
+        self._send_bottom_notification(f"K{label} {action_name.upper()}", status, timeout)
+
+    def _send_bottom_notification(self, line1: str, line2: str, timeout_ms: int = 1000) -> None:
+        payload = display_notification_payload("bottom", line1, line2, timeout_ms)
+        self.serial_controller.send_json(payload)
+        self._bottom_notification = (payload["line1"], payload["line2"])
+        self._notification_timer.start(max(1, int(timeout_ms)))
+        if self._last_display_frame is not None:
+            self.telemetry_page.set_preview(self._preview_payload(self._last_display_frame))
+
+    def _preview_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._bottom_notification is None:
+            return payload
+        preview = copy.deepcopy(payload)
+        preview["bottom"] = {"line1": self._bottom_notification[0], "line2": self._bottom_notification[1]}
+        return preview
+
+    def _clear_bottom_notification(self) -> None:
+        self._bottom_notification = None
+        if self._last_display_frame is not None:
+            self.telemetry_page.set_preview(self._last_display_frame)
 
     def _serial_control_event(self, payload: dict[str, Any]) -> None:
         result = self.menu_controller.handle_control_event(payload)
         if result:
             self._log("INFO", f"Control event: {result}")
+            self._send_control_notification(result)
 
     def _serial_menu_event(self, payload: dict[str, Any]) -> None:
         if self.menu_controller.handle_pot_event(payload):
@@ -631,6 +797,30 @@ class MainWindow(QMainWindow):
 
     def _menu_state_changed(self) -> None:
         self.telemetry_page.set_state(self.menu_controller.snapshot())
+
+    def _send_control_notification(self, result: str) -> None:
+        state = self.menu_controller.snapshot()
+        if result == "select_short":
+            self._send_bottom_notification(
+                "DETAIL MODE",
+                "ENABLED" if state.get("detail_mode") else "DISABLED",
+                1000,
+            )
+        elif result == "select_long":
+            if state.get("pinned"):
+                self._send_bottom_notification("PAGE PINNED", page_name(int(state.get("active_page", 0))).upper(), 1000)
+            else:
+                self._send_bottom_notification("PAGE UNPINNED", "POT ACTIVE", 1000)
+        elif result == "back_short":
+            self._send_bottom_notification("HOME", "OVERVIEW", 1000)
+        elif result == "back_long":
+            self._send_bottom_notification("MENU RESET", "OVERVIEW", 1000)
+        elif result == "mode_short":
+            self._send_bottom_notification(
+                "AUTO ROTATE",
+                "ENABLED" if state.get("auto_rotate") else "DISABLED",
+                1000,
+            )
 
     def _set_telemetry_enabled(self, enabled: bool) -> None:
         self.config["telemetry"]["enabled"] = bool(enabled)
@@ -641,6 +831,46 @@ class MainWindow(QMainWindow):
         self.config["telemetry"]["refresh_interval_ms"] = int(interval_ms)
         self._save_config()
         self._configure_telemetry()
+
+    def _homeserver_telemetry_ready(self, payload: dict[str, Any]) -> None:
+        self._latest_homeserver = payload
+        self.homeserver_page.set_status(payload)
+        self._send_display_frame()
+
+    def _homeserver_status_changed(self, payload: dict[str, Any]) -> None:
+        status = str(payload.get("status") or "offline")
+        previous = self._homeserver_last_status
+        self._homeserver_last_status = status
+        if status == "online":
+            if self._homeserver_seen_online and previous not in {None, "online"}:
+                self._send_bottom_notification("SERVER BACK", "TELEMETRY LIVE", 2500)
+            elif not self._homeserver_seen_online:
+                self._send_bottom_notification("SERVER ONLINE", "TELEMETRY LIVE", 2500)
+            self._homeserver_seen_online = True
+        elif status in {"offline", "auth_required", "authentication_required"} and previous == "online":
+            self._send_bottom_notification("SERVER OFFLINE", "RETRYING", 2500)
+
+    def _test_homeserver_connection(self) -> None:
+        self._apply_homeserver_settings(self.homeserver_page.settings(), save=False)
+        self.homeserver_collector.force_refresh()
+
+    def _apply_homeserver_settings(self, values: dict[str, Any], *, save: bool) -> None:
+        self.config["homeserver"].update(values)
+        settings = self.homeserver_collector.configure(True, self.config.get("homeserver", {}))
+        self.config["homeserver"] = settings.as_config()
+        self.homeserver_page.set_settings(self.config["homeserver"])
+        if save:
+            self._save_config()
+            self.toast.show_message("Homeserver settings saved")
+            self._log("INFO", "Homeserver settings saved")
+
+    def _open_homeserver_terminal(self) -> None:
+        path = self.config.get("homeserver", {}).get("shortcut_path") or ""
+        try:
+            os.startfile(path)  # type: ignore[attr-defined]
+        except OSError as exc:
+            self._log("ERROR", f"Could not open homeserver shortcut: {exc}")
+            self.toast.show_message("Homeserver shortcut failed")
 
     def _serial_stats_changed(self, stats: dict[str, Any]) -> None:
         self.connection_page.set_stats(stats)
@@ -669,6 +899,7 @@ class MainWindow(QMainWindow):
         self._save_config()
         self._configure_menu()
         self._configure_telemetry()
+        self._configure_homeserver()
         self._manual_disconnect_requested = False
         self._update_port_watch()
         self._apply_theme()
@@ -689,6 +920,7 @@ class MainWindow(QMainWindow):
         self.button_controller = ButtonController(self.profile_manager.get_button_config)
         self._configure_menu()
         self._configure_telemetry()
+        self._configure_homeserver()
         self._manual_disconnect_requested = False
         self._update_port_watch()
         self._apply_theme()
@@ -700,10 +932,12 @@ class MainWindow(QMainWindow):
         default = ConfigManager.default_config()
         self.config["application"] = copy.deepcopy(default["application"])
         self.config["telemetry"] = copy.deepcopy(default["telemetry"])
+        self.config["homeserver"] = copy.deepcopy(default["homeserver"])
         self.config["input"] = copy.deepcopy(default["input"])
         self._save_config()
         self._configure_menu()
         self._configure_telemetry()
+        self._configure_homeserver()
         self._manual_disconnect_requested = False
         self._update_port_watch()
         self._apply_theme()
@@ -718,5 +952,6 @@ class MainWindow(QMainWindow):
         self._force_exit = True
         self._port_watch_timer.stop()
         self.telemetry_collector.shutdown()
+        self.homeserver_collector.shutdown()
         self.serial_controller.shutdown()
         QApplication.quit()

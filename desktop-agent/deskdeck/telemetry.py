@@ -32,14 +32,29 @@ def _format_uptime(seconds: float) -> str:
     hours = (total_minutes % 1440) // 60
     minutes = total_minutes % 60
     if days > 0:
-        return f"{days}d {hours:02d}h"
+        return f"{days}D {hours:02d}H {minutes:02d}M"
     if hours > 0:
-        return f"{hours}h {minutes:02d}m"
-    return f"{minutes}m"
+        return f"{hours}H {minutes:02d}M"
+    return f"{minutes}M"
 
 
 def bytes_to_gb(value: float) -> float:
     return round(float(value) / (1024**3), 1)
+
+
+def primary_ipv4_address() -> str | None:
+    if psutil is not None:
+        for addresses in psutil.net_if_addrs().values():
+            for address in addresses:
+                if getattr(address, "family", None) == socket.AF_INET and not str(address.address).startswith("127."):
+                    return str(address.address)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+            return ip if not ip.startswith("127.") else None
+    except OSError:
+        return None
 
 
 class CpuTemperatureProvider(Protocol):
@@ -214,6 +229,7 @@ class TelemetryProvider:
             },
             "memory": {
                 "used_gb": bytes_to_gb(vm.used),
+                "available_gb": bytes_to_gb(vm.available),
                 "total_gb": bytes_to_gb(vm.total),
                 "percent": _clamp_percent(vm.percent),
             },
@@ -229,7 +245,7 @@ class TelemetryProvider:
                 "percent": _clamp_percent(disk.percent),
                 **disk_rates,
             },
-            "network": network_rates,
+            "network": {**network_rates, "primary_ipv4": primary_ipv4_address()},
             "gpu": gpu.__dict__,
             "system": {
                 "uptime": _format_uptime(time.time() - boot_time),

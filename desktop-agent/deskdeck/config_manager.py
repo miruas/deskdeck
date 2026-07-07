@@ -135,8 +135,23 @@ class ConfigManager:
                 "backlight_enabled": True,
                 "notification_timeout_ms": 2500,
                 "top_lcd_address": "0x27",
-                "bottom_lcd_address": "0x26",
+                "bottom_lcd_address": "0x27",
                 "disk_path": "C:\\",
+            },
+            "homeserver": {
+                "enabled": True,
+                "shortcut_path": r"C:\Users\Administrator\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Homeserver.lnk",
+                "resolved_target": "",
+                "resolved_arguments": "",
+                "ssh_user": "",
+                "ssh_host": "",
+                "ssh_port": 22,
+                "identity_file": "",
+                "refresh_interval_ms": 3000,
+                "timeout_seconds": 5,
+                "primary_disk_path": "/",
+                "secondary_disk_path": "/mnt/data",
+                "services": ["ssh", "docker"],
             },
             "input": {},
             "active_profile": DEFAULT_PROFILE_ID,
@@ -158,6 +173,7 @@ class ConfigManager:
         config["application"] = cls._normalize_application(config.get("application", {}))
         config["serial"] = cls._normalize_serial(config.get("serial", {}))
         config["telemetry"] = cls._normalize_telemetry(config.get("telemetry", {}))
+        config["homeserver"] = cls._normalize_homeserver(config.get("homeserver", {}))
         config["input"] = cls._normalize_input(config.get("input", {}))
         config["profiles"] = cls._normalize_profiles(config.get("profiles", {}), config["input"])
 
@@ -214,7 +230,7 @@ class ConfigManager:
         data["enabled"] = bool(data.get("enabled", True))
         data["refresh_interval_ms"] = ConfigManager._safe_int(data.get("refresh_interval_ms"), 1000, minimum=250)
         data["active_page"] = ConfigManager._safe_int(data.get("active_page"), 0, minimum=0)
-        data["active_page"] = min(6, data["active_page"])
+        data["active_page"] = min(9, data["active_page"])
         data["detail_mode"] = bool(data.get("detail_mode", False))
         data["pinned"] = bool(data.get("pinned", False))
         data["auto_rotate"] = bool(data.get("auto_rotate", False))
@@ -230,9 +246,38 @@ class ConfigManager:
             minimum=1,
         )
         data["top_lcd_address"] = ConfigManager._normalize_hex_address(data.get("top_lcd_address"), "0x27")
-        data["bottom_lcd_address"] = ConfigManager._normalize_hex_address(data.get("bottom_lcd_address"), "0x26")
+        data["bottom_lcd_address"] = ConfigManager._normalize_hex_address(data.get("bottom_lcd_address"), "0x27")
         data["disk_path"] = str(data.get("disk_path") or "C:\\").strip() or "C:\\"
         data.pop("interval_seconds", None)
+        return data
+
+    @staticmethod
+    def _normalize_homeserver(raw: dict[str, Any]) -> dict[str, Any]:
+        default = ConfigManager.default_config()["homeserver"]
+        data = ConfigManager._deep_merge(default, raw if isinstance(raw, dict) else {})
+        data["enabled"] = bool(data.get("enabled", True))
+        for key in (
+            "shortcut_path",
+            "resolved_target",
+            "resolved_arguments",
+            "ssh_user",
+            "ssh_host",
+            "identity_file",
+            "primary_disk_path",
+            "secondary_disk_path",
+        ):
+            data[key] = str(data.get(key) or default.get(key) or "").strip()
+        data["ssh_port"] = ConfigManager._safe_int(data.get("ssh_port"), 22, minimum=1)
+        data["refresh_interval_ms"] = ConfigManager._safe_int(data.get("refresh_interval_ms"), 3000, minimum=500)
+        data["timeout_seconds"] = ConfigManager._safe_int(data.get("timeout_seconds"), 5, minimum=1)
+        services = data.get("services")
+        if isinstance(services, str):
+            service_list = [part.strip() for part in services.replace(",", "\n").splitlines() if part.strip()]
+        elif isinstance(services, list):
+            service_list = [str(item).strip() for item in services if str(item).strip()]
+        else:
+            service_list = []
+        data["services"] = service_list or ["ssh", "docker"]
         return data
 
     @staticmethod

@@ -17,6 +17,9 @@ def test_config_missing_creates_default(tmp_path):
     assert config["telemetry"]["enabled"] is True
     assert config["telemetry"]["refresh_interval_ms"] == 1000
     assert config["telemetry"]["auto_rotate_interval_seconds"] == 5
+    assert config["telemetry"]["bottom_lcd_address"] == "0x27"
+    assert config["homeserver"]["refresh_interval_ms"] == 3000
+    assert config["homeserver"]["primary_disk_path"] == "/"
     assert list(config["profiles"]["default"]["buttons"].keys()) == [str(i) for i in range(1, 11)]
 
 
@@ -104,3 +107,15 @@ def test_old_telemetry_interval_seconds_is_migrated(tmp_path):
 
     assert config["telemetry"]["refresh_interval_ms"] == 2000
     assert "interval_seconds" not in config["telemetry"]
+
+
+def test_telemetry_active_page_allows_ten_pages(tmp_path):
+    path = tmp_path / "config.json"
+    raw = ConfigManager.default_config()
+    raw["telemetry"]["active_page"] = 99
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    manager = ConfigManager(path)
+
+    config = manager.load()
+
+    assert config["telemetry"]["active_page"] == 9

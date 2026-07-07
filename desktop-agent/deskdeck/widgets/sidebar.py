@@ -13,6 +13,7 @@ class Sidebar(QFrame):
         ("profiles", "Profiles", QStyle.StandardPixmap.SP_DirIcon),
         ("connection", "Connection", QStyle.StandardPixmap.SP_DriveNetIcon),
         ("telemetry", "Telemetry", QStyle.StandardPixmap.SP_ComputerIcon),
+        ("homeserver", "Homeserver", QStyle.StandardPixmap.SP_DriveHDIcon),
         ("logs", "Logs", QStyle.StandardPixmap.SP_FileDialogInfoView),
         ("settings", "Settings", QStyle.StandardPixmap.SP_FileDialogListView),
     )

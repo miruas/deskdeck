@@ -11,9 +11,9 @@ def test_clamp_percent_limits_values():
 
 
 def test_format_uptime_is_lcd_friendly():
-    assert _format_uptime(60 * 7) == "7m"
-    assert _format_uptime(60 * 65) == "1h 05m"
-    assert _format_uptime(60 * 60 * 26) == "1d 02h"
+    assert _format_uptime(60 * 7) == "7M"
+    assert _format_uptime(60 * 65) == "1H 05M"
+    assert _format_uptime(60 * 60 * 26 + 60 * 3) == "1D 02H 03M"
 
 
 def test_nvidia_smi_parse():

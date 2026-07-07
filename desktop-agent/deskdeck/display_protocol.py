@@ -5,11 +5,45 @@ from dataclasses import dataclass
 from typing import Any
 
 LCD_WIDTH = 16
-MENU_PAGES = ("Overview", "CPU", "GPU", "Memory", "Disk", "Network", "System")
+MENU_PAGES = (
+    "Overview",
+    "PC CPU",
+    "PC GPU",
+    "PC Memory",
+    "PC Disk",
+    "PC Network",
+    "PC System",
+    "Server",
+    "Server Disk",
+    "Services",
+)
+
+ASCII_TRANSLATION = str.maketrans(
+    {
+        "ç": "c",
+        "Ç": "C",
+        "ğ": "g",
+        "Ğ": "G",
+        "ı": "i",
+        "İ": "I",
+        "ö": "o",
+        "Ö": "O",
+        "ş": "s",
+        "Ş": "S",
+        "ü": "u",
+        "Ü": "U",
+    }
+)
+
+
+def lcd_ascii(text: Any) -> str:
+    value = "" if text is None else str(text)
+    translated = value.translate(ASCII_TRANSLATION)
+    return "".join(char if 32 <= ord(char) <= 126 else "?" for char in translated)
 
 
 def lcd_line(text: Any) -> str:
-    value = "" if text is None else str(text)
+    value = lcd_ascii(text)
     return value[:LCD_WIDTH].ljust(LCD_WIDTH)
 
 

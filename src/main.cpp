@@ -4,7 +4,7 @@
 #include <Wire.h>
 #include <string.h>
 
-constexpr const char *FIRMWARE_VERSION = "0.2.0";
+constexpr const char *FIRMWARE_VERSION = "0.2.1";
 constexpr unsigned long DEBOUNCE_DELAY_MS = 20UL;
 constexpr unsigned long LCD_RENDER_INTERVAL_MS = 30UL;
 constexpr unsigned long POT_SAMPLE_INTERVAL_MS = 40UL;
@@ -15,7 +15,7 @@ constexpr uint8_t POTENTIOMETER_COUNT = 1;
 constexpr uint8_t LCD_COUNT = 2;
 constexpr uint8_t LCD_COLUMNS = 16;
 constexpr uint8_t LCD_ROWS = 2;
-constexpr uint8_t MENU_PAGE_COUNT = 7;
+constexpr uint8_t MENU_PAGE_COUNT = 10;
 constexpr uint8_t SERIAL_BUFFER_SIZE = 255;
 constexpr uint8_t POT_FILTER_DIVISOR = 4;
 constexpr int POT_DEADBAND_RAW = 8;
@@ -83,6 +83,11 @@ class SoftwareI2cPcf8574Lcd {
   void noBacklight() {
     backlightMask_ = PCF8574_LCD_NOBACKLIGHT;
     expanderWrite(0);
+  }
+
+  void clear() {
+    command(0x01);
+    delayMicroseconds(2000);
   }
 
   void setCursor(uint8_t col, uint8_t row) {
@@ -221,6 +226,8 @@ struct DisplayState {
   LcdBuffer notificationBottom;
   bool notificationTopActive;
   bool notificationBottomActive;
+  bool forceTopRender;
+  bool forceBottomRender;
   unsigned long notificationExpiresAt;
   bool topBacklight;
   bool bottomBacklight;
@@ -290,15 +297,70 @@ void copyTargetToCurrent(LcdBuffer &buffer) {
   }
 }
 
+template <typename LcdType>
+void writeTwoRowsNow(LcdType &lcd, LcdBuffer &buffer) {
+  lcd.clear();
+  delayMicroseconds(2000);
+  for (uint8_t row = 0; row < LCD_ROWS; ++row) {
+    lcd.setCursor(0, row);
+    for (uint8_t col = 0; col < LCD_COLUMNS; ++col) {
+      lcd.print(buffer.target[row][col]);
+      buffer.current[row][col] = buffer.target[row][col];
+    }
+  }
+}
+
+void applyDisplayBacklights() {
+  if (displayState.topBacklight) {
+    topDisplay.backlight();
+  } else {
+    topDisplay.noBacklight();
+  }
+  if (displayState.bottomBacklight) {
+    bottomDisplay.backlight();
+  } else {
+    bottomDisplay.noBacklight();
+  }
+}
+
+void reinitializeDisplaysForWrite() {
+  topDisplay.init();
+  bottomDisplay.init();
+  applyDisplayBacklights();
+  Serial.println(F("DISPLAY_REINIT"));
+}
+
+void writeNormalDisplaysNow(bool reinitialize = false) {
+  if (reinitialize) {
+    reinitializeDisplaysForWrite();
+  }
+  writeTwoRowsNow(topDisplay, displayState.normalTop);
+  writeTwoRowsNow(bottomDisplay, displayState.normalBottom);
+  Serial.println(F("DISPLAY_WRITE_NOW"));
+}
+
+void printDisplayFrameDiagnostic() {
+  Serial.print(F("DISPLAY_TOP1="));
+  Serial.println(displayState.normalTop.target[0]);
+  Serial.print(F("DISPLAY_TOP2="));
+  Serial.println(displayState.normalTop.target[1]);
+  Serial.print(F("DISPLAY_BOTTOM1="));
+  Serial.println(displayState.normalBottom.target[0]);
+  Serial.print(F("DISPLAY_BOTTOM2="));
+  Serial.println(displayState.normalBottom.target[1]);
+}
+
 void initializeDisplayBuffers() {
   resetBuffer(displayState.normalTop);
   resetBuffer(displayState.normalBottom);
   resetBuffer(displayState.notificationTop);
   resetBuffer(displayState.notificationBottom);
-  setBufferLines(displayState.normalTop, "DeskDeck v0.2", "Waiting for PC");
+  setBufferLines(displayState.normalTop, "DeskDeck v0.2.1", "Waiting for PC");
   setBufferLines(displayState.normalBottom, "USB Serial Ready", "Page: Overview");
   displayState.notificationTopActive = false;
   displayState.notificationBottomActive = false;
+  displayState.forceTopRender = true;
+  displayState.forceBottomRender = true;
   displayState.notificationExpiresAt = 0UL;
   displayState.topBacklight = true;
   displayState.bottomBacklight = true;
@@ -512,12 +574,8 @@ void setupDisplays() {
 
   topDisplay.init();
   bottomDisplay.init();
-  if (displayState.topBacklight) {
-    topDisplay.backlight();
-  }
-  if (displayState.bottomBacklight) {
-    bottomDisplay.backlight();
-  }
+  applyDisplayBacklights();
+  writeNormalDisplaysNow();
 }
 
 bool targetIncludes(const char *target, const char *name) {
@@ -529,6 +587,13 @@ void handleDisplayFrame(JsonDocument &doc) {
   JsonObject bottom = doc["bottom"];
   setBufferLines(displayState.normalTop, top["line1"] | "", top["line2"] | "");
   setBufferLines(displayState.normalBottom, bottom["line1"] | "", bottom["line2"] | "");
+  displayState.forceTopRender = true;
+  displayState.forceBottomRender = true;
+  printDisplayFrameDiagnostic();
+  writeNormalDisplaysNow(true);
+  displayState.forceTopRender = false;
+  displayState.forceBottomRender = false;
+  Serial.println(F("DISPLAY_FRAME_OK"));
 }
 
 void handleDisplayNotification(JsonDocument &doc, unsigned long now) {
@@ -540,10 +605,12 @@ void handleDisplayNotification(JsonDocument &doc, unsigned long now) {
   if (targetIncludes(target, "top")) {
     setBufferLines(displayState.notificationTop, line1, line2);
     displayState.notificationTopActive = true;
+    displayState.forceTopRender = true;
   }
   if (targetIncludes(target, "bottom")) {
     setBufferLines(displayState.notificationBottom, line1, line2);
     displayState.notificationBottomActive = true;
+    displayState.forceBottomRender = true;
   }
   displayState.notificationExpiresAt = now + timeoutMs;
 }
@@ -563,7 +630,7 @@ void handleDisplayBacklight(JsonDocument &doc) {
 }
 
 void handleSerialCommand(const char *line, unsigned long now) {
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<768> doc;
   const DeserializationError error = deserializeJson(doc, line);
   if (error) {
     Serial.println(F("DISPLAY_JSON_ERROR=INVALID"));
@@ -614,23 +681,44 @@ void updateSerialInput(unsigned long now) {
 void maybeExpireNotification(unsigned long now) {
   if ((displayState.notificationTopActive || displayState.notificationBottomActive) &&
       static_cast<long>(now - displayState.notificationExpiresAt) >= 0) {
+    if (displayState.notificationTopActive) {
+      displayState.forceTopRender = true;
+    }
+    if (displayState.notificationBottomActive) {
+      displayState.forceBottomRender = true;
+    }
     displayState.notificationTopActive = false;
     displayState.notificationBottomActive = false;
   }
 }
 
 template <typename LcdType>
-void renderBuffer(LcdType &lcd, LcdBuffer &normal, LcdBuffer &notification, bool notificationActive) {
+bool renderBuffer(LcdType &lcd, LcdBuffer &normal, LcdBuffer &notification, bool notificationActive, bool forceRender) {
   LcdBuffer &effective = notificationActive ? notification : normal;
+  bool rendered = false;
+  if (forceRender) {
+    lcd.clear();
+    delayMicroseconds(2000);
+  }
   for (uint8_t row = 0; row < LCD_ROWS; ++row) {
+    bool rowChanged = forceRender;
     for (uint8_t col = 0; col < LCD_COLUMNS; ++col) {
       if (normal.current[row][col] != effective.target[row][col]) {
-        lcd.setCursor(col, row);
-        lcd.print(effective.target[row][col]);
-        normal.current[row][col] = effective.target[row][col];
+        rowChanged = true;
+        break;
       }
     }
+    if (!rowChanged) {
+      continue;
+    }
+    lcd.setCursor(0, row);
+    for (uint8_t col = 0; col < LCD_COLUMNS; ++col) {
+      lcd.print(effective.target[row][col]);
+      normal.current[row][col] = effective.target[row][col];
+    }
+    rendered = true;
   }
+  return rendered;
 }
 
 void renderDisplays(unsigned long now) {
@@ -639,8 +727,14 @@ void renderDisplays(unsigned long now) {
     return;
   }
   lastLcdRenderTime = now;
-  renderBuffer(topDisplay, displayState.normalTop, displayState.notificationTop, displayState.notificationTopActive);
-  renderBuffer(bottomDisplay, displayState.normalBottom, displayState.notificationBottom, displayState.notificationBottomActive);
+  if (renderBuffer(topDisplay, displayState.normalTop, displayState.notificationTop, displayState.notificationTopActive, displayState.forceTopRender)) {
+    Serial.println(F("DISPLAY_RENDER_TOP"));
+  }
+  if (renderBuffer(bottomDisplay, displayState.normalBottom, displayState.notificationBottom, displayState.notificationBottomActive, displayState.forceBottomRender)) {
+    Serial.println(F("DISPLAY_RENDER_BOTTOM"));
+  }
+  displayState.forceTopRender = false;
+  displayState.forceBottomRender = false;
 }
 
 void setup() {
@@ -676,7 +770,7 @@ Test plan:
 1. Press every macro key individually and verify the correct button pressed/released ID.
 2. Hold one macro key and verify that only one pressed event is sent.
 3. Press SELECT/BACK/MODE and verify control pressed/released JSON only.
-4. Move A0 across seven menu regions and verify one page_changed event per region change.
+4. Move A0 across ten menu regions and verify one page_changed event per region change.
 5. Verify I2C scan diagnostics for 0x27 and 0x26.
 6. Send display_frame, display_notification, and display_backlight JSON lines.
 7. Verify LCD updates do not clear and only changed character positions are written.
